@@ -1,6 +1,7 @@
 package com.aegismesh.stock.repository;
 
 import com.aegismesh.stock.entity.MedicineStock;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
@@ -25,6 +26,29 @@ public interface MedicineStockRepository
 
     List<MedicineStock> findByPharmacy_Code(
             String pharmacyCode
+    );
+
+    /*
+     * Patient search: matches part of the medicine name or code,
+     * ignoring case, in active pharmacies only. The pharmacy with
+     * the most available stock comes first.
+     *
+     * The caller escapes '%', '_' and '\' in the search term,
+     * so they are matched literally.
+     */
+    @Query("""
+            select stock
+            from MedicineStock stock
+            join fetch stock.pharmacy pharmacy
+            where pharmacy.active = true
+              and (lower(stock.medicineName) like lower(:pattern) escape '\\'
+                or lower(stock.medicineCode) like lower(:pattern) escape '\\')
+            order by (stock.onHandQuantity - stock.reservedQuantity) desc,
+                     pharmacy.name
+            """)
+    List<MedicineStock> search(
+            @Param("pattern") String pattern,
+            Pageable pageable
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

@@ -1,5 +1,6 @@
 package com.aegismesh.stock.dto;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 public record StockResponse(
@@ -10,6 +11,8 @@ public record StockResponse(
 
         String pharmacyName,
 
+        String pharmacyLocation,
+
         String medicineCode,
 
         String medicineName,
@@ -18,7 +21,10 @@ public record StockResponse(
 
         Integer reservedQuantity,
 
-        Integer availableQuantity
+        Integer availableQuantity,
+
+        // Null when the pharmacy has not set a price yet.
+        BigDecimal unitPrice
 
 ) {
 }

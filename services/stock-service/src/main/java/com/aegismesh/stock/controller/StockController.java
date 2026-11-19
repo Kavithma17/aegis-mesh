@@ -42,6 +42,15 @@ public class StockController {
                 .upsertStock(request);
     }
 
+    // Patient search, e.g. GET /api/stock/search?q=para
+    @GetMapping("/search")
+    public List<StockResponse> searchStock(
+            @RequestParam(name = "q", defaultValue = "") String query
+    ) {
+        return stockService
+                .searchStock(query);
+    }
+
     @GetMapping("/medicines/{medicineCode}")
     public List<StockResponse> getStockByMedicine(
             @PathVariable String medicineCode

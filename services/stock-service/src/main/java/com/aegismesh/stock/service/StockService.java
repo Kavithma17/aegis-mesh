@@ -17,6 +17,7 @@ import com.aegismesh.stock.repository.StockReservationRepository;
 import com.aegismesh.stock.repository.MedicineStockRepository;
 import com.aegismesh.stock.repository.PharmacyRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -144,10 +145,51 @@ public class StockService {
                 request.onHandQuantity()
         );
 
+        // A missing price keeps the current one.
+        if (request.unitPrice() != null) {
+            stock.setUnitPrice(request.unitPrice());
+        }
+
         MedicineStock savedStock =
                 stockRepository.save(stock);
 
         return toStockResponse(savedStock);
+    }
+
+
+    private static final int MIN_SEARCH_LENGTH = 2;
+    private static final int MAX_SEARCH_RESULTS = 50;
+
+    /*
+     * Patient search by part of a medicine name or code.
+     * Terms shorter than two characters return nothing,
+     * so a single letter does not list the whole catalogue.
+     */
+    @Transactional(readOnly = true)
+    public List<StockResponse> searchStock(
+            String query
+    ) {
+
+        String term = query == null ? "" : query.trim();
+
+        if (term.length() < MIN_SEARCH_LENGTH) {
+            return List.of();
+        }
+
+        // Escape LIKE wildcards so "%" or "_" are matched literally.
+        String escaped = term
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+
+        return stockRepository
+                .search(
+                        "%" + escaped + "%",
+                        PageRequest.of(0, MAX_SEARCH_RESULTS)
+                )
+                .stream()
+                .map(this::toStockResponse)
+                .toList();
     }
 
 
@@ -650,11 +692,13 @@ public class StockService {
                 stock.getId(),
                 stock.getPharmacy().getCode(),
                 stock.getPharmacy().getName(),
+                stock.getPharmacy().getLocation(),
                 stock.getMedicineCode(),
                 stock.getMedicineName(),
                 stock.getOnHandQuantity(),
                 stock.getReservedQuantity(),
-                stock.getAvailableQuantity()
+                stock.getAvailableQuantity(),
+                stock.getUnitPrice()
         );
     }
 

@@ -3,6 +3,7 @@ package com.aegismesh.stock.entity;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 @Entity
@@ -48,6 +49,10 @@ public class MedicineStock {
     @Column(nullable = false)
     @Builder.Default
     private Integer reservedQuantity = 0;
+
+    // Nullable: stock added before prices existed has no price yet.
+    @Column(precision = 10, scale = 2)
+    private BigDecimal unitPrice;
 
     @Version
     private Long version;

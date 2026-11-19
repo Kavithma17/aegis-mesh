@@ -30,9 +30,9 @@ flowchart LR
         rdb[(request_db)]
     end
 
-    subgraph stock [Stock Service · :8081]
+    subgraph stock [Inventory Service · :8081]
         sapi[REST API]
-        sdb[(stock_db)]
+        sdb[(inventory_db)]
     end
 
     kafka{{Apache Kafka}}
@@ -51,7 +51,7 @@ flowchart LR
 | Rule | Why |
 |---|---|
 | Each service owns its database; no service reads another's tables | Services can change their schema and deploy independently |
-| Services talk to each other only through Kafka events | A slow or stopped Stock Service does not block a patient from creating a request |
+| Services talk to each other only through Kafka events | A slow or stopped Inventory Service does not block a patient from creating a request |
 | Every event uses the `requestId` as its Kafka key | All events for one request go to the same partition and arrive in order |
 | Each service keeps its own copy of the event records (no shared library) | The JSON shape is the contract, not a Java class |
 
@@ -87,8 +87,8 @@ sequenceDiagram
     participant RS as Request Service
     participant RDB as request_db
     participant K as Kafka
-    participant SS as Stock Service
-    participant SDB as stock_db
+    participant SS as Inventory Service
+    participant SDB as inventory_db
 
     P->>RS: POST /api/requests {pharmacy PH001, PCM500 × 2}
     RS->>RDB: INSERT request (status CREATED)
@@ -127,8 +127,8 @@ sequenceDiagram
     actor P as Patient
     participant RS as Request Service
     participant K as Kafka
-    participant SS as Stock Service
-    participant SDB as stock_db
+    participant SS as Inventory Service
+    participant SDB as inventory_db
 
     P->>RS: POST /api/requests {PCM500 × 50}
     RS-)K: medicine-request.created
@@ -158,8 +158,8 @@ sequenceDiagram
     actor P as Patient
     participant RS as Request Service
     participant K as Kafka
-    participant SS as Stock Service
-    participant SDB as stock_db
+    participant SS as Inventory Service
+    participant SDB as inventory_db
 
     Note over RS: Request is STOCK_RESERVED (2 held)
     P->>RS: PATCH /api/requests/{id}/cancel
@@ -183,7 +183,7 @@ A request that was `STOCK_REJECTED` never held stock, so cancelling it does not 
 
 ## 6. Race: cancel arrives before the reservation
 
-`created` and `cancelled` are on **different topics**, so Kafka does not guarantee their order. If the patient cancels very quickly, the Stock Service can see the cancel first.
+`created` and `cancelled` are on **different topics**, so Kafka does not guarantee their order. If the patient cancels very quickly, the Inventory Service can see the cancel first.
 
 ```mermaid
 sequenceDiagram
@@ -191,7 +191,7 @@ sequenceDiagram
     actor P as Patient
     participant RS as Request Service
     participant K as Kafka
-    participant SS as Stock Service
+    participant SS as Inventory Service
 
     P->>RS: POST /api/requests
     RS-)K: created
@@ -218,13 +218,13 @@ The fix lives in `MedicineRequestService.applyReservationResult`: a `RESERVED` r
 
 ## 7. Concurrency: two patients, one box left
 
-Two Stock Service consumers (or a REST call and a consumer) try to reserve the last unit at the same moment.
+Two Inventory Service consumers (or a REST call and a consumer) try to reserve the last unit at the same moment.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant A as Reservation A
-    participant DB as stock_db (PCM500 row)
+    participant DB as inventory_db (PCM500 row)
     participant B as Reservation B
 
     Note over DB: onHand 10, reserved 9 → available 1
@@ -290,7 +290,7 @@ sequenceDiagram
     participant RS as Request Service
     participant RDB as request_db
     participant K as Kafka
-    participant SS as Stock Service
+    participant SS as Inventory Service
 
     RS->>RDB: INSERT request (transaction still open)
     RS-)K: created (sent before COMMIT)
@@ -313,4 +313,4 @@ sequenceDiagram
 
 **Planned fix: transactional outbox.** The request and an `outbox` row are written in the **same** database transaction; a separate relay reads the outbox and publishes to Kafka. Either both happen or neither does, and the event is never visible before the request exists.
 
-The Stock Service does not have problem 3: it commits the reservation first, then publishes the result. If that publish fails, the listener is retried and the idempotent reserve returns the same reservation, so the result is sent again.
+The Inventory Service does not have problem 3: it commits the reservation first, then publishes the result. If that publish fails, the listener is retried and the idempotent reserve returns the same reservation, so the result is sent again.

@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 /*
  * Saga step 4: close the loop.
  *
- * The Stock Service tells us whether stock was reserved,
+ * The Inventory Service tells us whether stock was reserved,
  * and we move the request to STOCK_RESERVED or
  * STOCK_REJECTED.
  */

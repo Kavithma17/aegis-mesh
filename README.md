@@ -11,7 +11,7 @@ The project focuses on real distributed-system problems: each service owns its o
 | Service | Port | Database | Responsibility |
 |---|---|---|---|
 | [Request Service](services/request-service) | 8080 | `request_db` (:5433) | Patients create, view and cancel medicine requests. Starts the reservation saga and records its outcome. |
-| [Stock Service](services/stock-service) | 8081 | `stock_db` (:5434) | Pharmacies, medicine stock and concurrency-safe reservations. Reserves and releases stock in response to request events. |
+| [Inventory Service](services/inventory-service) | 8081 | `inventory_db` (:5434) | Pharmacies, medicine stock and concurrency-safe reservations. Reserves and releases stock in response to request events. |
 | [Storefront UI](storefront-ui) | 5173 | – | Patient-facing React app: landing page, login and sign-up. |
 | Kafka UI | 8090 | – | Browse topics, messages, consumer groups and lag. |
 
@@ -21,29 +21,29 @@ The project focuses on real distributed-system problems: each service owns its o
                  Patient
                     │  REST
                     ▼
-            ┌────────────────┐
-            │ Request Service│──► request_db
-            └────────────────┘
+          ┌───────────────────┐
+          │  Request Service  │──► request_db
+          └───────────────────┘
           created │      ▲ reservation-result
         cancelled │      │
                   ▼      │
-            ┌────────────────┐
-            │  Apache Kafka  │
-            └────────────────┘
+          ┌───────────────────┐
+          │   Apache Kafka    │
+          └───────────────────┘
                   │      ▲
                   ▼      │
-            ┌────────────────┐
-            │  Stock Service │──► stock_db
-            └────────────────┘
+          ┌───────────────────┐
+          │ Inventory Service │──► inventory_db
+          └───────────────────┘
 ```
 
 ### Kafka topics
 
 | Topic | Producer | Consumer | Meaning |
 |---|---|---|---|
-| `aegis.medicine-request.created` | Request Service | Stock Service | A patient asked for medicines; reserve them. |
-| `aegis.stock.reservation-result` | Stock Service | Request Service | Stock was `RESERVED` or `REJECTED` (with a reason). |
-| `aegis.medicine-request.cancelled` | Request Service | Stock Service | The patient cancelled; release any reserved stock. |
+| `aegis.medicine-request.created` | Request Service | Inventory Service | A patient asked for medicines; reserve them. |
+| `aegis.stock.reservation-result` | Inventory Service | Request Service | Stock was `RESERVED` or `REJECTED` (with a reason). |
+| `aegis.medicine-request.cancelled` | Request Service | Inventory Service | The patient cancelled; release any reserved stock. |
 | `<topic>-dlt` | Error handler | – | Messages that still failed after retries, with the exception in the headers. |
 
 All events use the `requestId` as the message key, so every event for one request lands on the same partition and is processed in order.
@@ -60,7 +60,7 @@ Late result  cancelled request receives RESERVED ──► publish cancelled aga
 ## Engineering Highlights
 
 ### Choreography saga with compensation
-There is no distributed transaction across the two databases. Each step is a local transaction, and the services react to each other's events. Cancelling a request is the compensating action: the Stock Service releases what it reserved.
+There is no distributed transaction across the two databases. Each step is a local transaction, and the services react to each other's events. Cancelling a request is the compensating action: the Inventory Service releases what it reserved.
 
 Because `created` and `cancelled` travel on different topics, a cancel can be processed before the reservation exists. When a `RESERVED` result later arrives for a request that is already cancelled, the Request Service publishes the cancel event again, so the stock is never left held for a cancelled request.
 
@@ -82,7 +82,7 @@ Kafka delivers at least once, so every handler is safe to run twice:
 - Business failures (unknown or inactive pharmacy, not enough stock) are not retried; they become a `REJECTED` result with a reason the patient can read.
 
 ### Loosely coupled contracts
-Services share a JSON contract, not Java classes. Each service keeps its own copy of the event records, and the result status is read as a string so a new status added by the Stock Service does not break deserialization in the Request Service.
+Services share a JSON contract, not Java classes. Each service keeps its own copy of the event records, and the result status is read as a string so a new status added by the Inventory Service does not break deserialization in the Request Service.
 
 ### Verified end to end
 The saga was exercised against a real Kafka broker and both databases: reserve, reject for insufficient stock, cancel with stock release, unknown pharmacy, a malformed message (straight to the DLT) and a failing message (three retries with backoff, then the DLT). Both consumer groups finished with zero lag.
@@ -98,11 +98,11 @@ These are deliberate next steps rather than oversights:
 | No authentication | Any client can call any API. | Keycloak with `PATIENT`, `PHARMACIST` and `ADMIN` roles |
 | Pickup holds never expire | Reserved stock stays held until the request is cancelled. | Scheduled expiry that releases stock |
 | Schema managed by Hibernate | `ddl-auto: update` is not safe for production changes. | Flyway migrations |
-| Different Spring Boot versions | Request Service uses 3.5, Stock Service uses 4.x. | Align both services |
+| Different Spring Boot versions | Request Service uses 3.5, Inventory Service uses 4.x. | Align both services |
 
 ## Roadmap
 
-- [x] Stock Service consumes `medicine-request.created` and reserves stock
+- [x] Inventory Service consumes `medicine-request.created` and reserves stock
 - [x] Idempotent Kafka consumers
 - [x] Reservation result closes the saga in the Request Service
 - [x] Cancel compensation releases reserved stock
@@ -134,7 +134,7 @@ mvn spring-boot:run
 ```
 
 ```bash
-cd services/stock-service
+cd services/inventory-service
 ./mvnw spring-boot:run
 ```
 
@@ -151,7 +151,7 @@ npm run dev
 | http://localhost:5173 | Storefront |
 | http://localhost:8090 | Kafka UI |
 | http://localhost:8080/api/requests | Request Service API |
-| http://localhost:8081/api/stock/pharmacies | Stock Service API |
+| http://localhost:8081/api/inventory/pharmacies | Inventory Service API |
 
 ## Tech Stack
 

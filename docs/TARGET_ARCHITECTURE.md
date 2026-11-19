@@ -76,7 +76,7 @@ flowchart LR
     subgraph inv [Inventory Service]
         direction TB
         cat[catalogue module<br/>categories · medicines · MRP]
-        stk[inventory module<br/>pharmacies · price · stock · reservations]
+        stk[stock module<br/>pharmacies · price · stock · reservations]
         cat --> stk
     end
     idb[(inventory_db)]
@@ -113,13 +113,26 @@ flowchart LR
 ### Inside the Inventory Service
 
 ```text
-inventory-service/
+com.aegismesh.inventory/
 ├── catalogue/     categories, medicines, MRP          (written by super admin, read by everyone)
-└── inventory/     pharmacies, pharmacy products,       (written per pharmacy)
+└── stock/         pharmacies, pharmacy products,       (written per pharmacy)
                    reservations
 ```
 
-The two modules have separate packages, entities and controllers. `inventory` may **read** `catalogue` (to check a medicine exists and its MRP); `catalogue` never depends on `inventory`. This keeps the code split cleanly, so the catalogue could later become its own service without rewriting it.
+Each module has the same inside:
+
+```text
+<module>/
+├── api/           REST controllers, and api/dto/ for request and response bodies
+├── domain/        JPA entities and enums
+├── repository/    Spring Data repositories
+├── service/       business logic, one class per responsibility
+└── messaging/     Kafka listeners, publisher, and messaging/event/ for event records
+```
+
+The two modules have separate packages, entities and controllers. `stock` may **read** `catalogue` (to check a medicine exists and its MRP); `catalogue` never depends on `stock`. This keeps the code split cleanly, so the catalogue could later become its own service without rewriting it.
+
+The module is called `stock` rather than `inventory`, so the package is `com.aegismesh.inventory.stock` and not `com.aegismesh.inventory.inventory`.
 
 ---
 

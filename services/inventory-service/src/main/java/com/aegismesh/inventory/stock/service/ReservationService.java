@@ -4,12 +4,12 @@ import com.aegismesh.inventory.stock.api.dto.CreateReservationRequest;
 import com.aegismesh.inventory.stock.api.dto.ReservationItemRequest;
 import com.aegismesh.inventory.stock.api.dto.ReservationItemResponse;
 import com.aegismesh.inventory.stock.api.dto.ReservationResponse;
-import com.aegismesh.inventory.stock.domain.MedicineStock;
+import com.aegismesh.inventory.stock.domain.PharmacyProduct;
 import com.aegismesh.inventory.stock.domain.Pharmacy;
 import com.aegismesh.inventory.stock.domain.ReservationItem;
 import com.aegismesh.inventory.stock.domain.ReservationStatus;
 import com.aegismesh.inventory.stock.domain.StockReservation;
-import com.aegismesh.inventory.stock.repository.MedicineStockRepository;
+import com.aegismesh.inventory.stock.repository.PharmacyProductRepository;
 import com.aegismesh.inventory.stock.repository.PharmacyRepository;
 import com.aegismesh.inventory.stock.repository.StockReservationRepository;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +39,7 @@ import java.util.UUID;
 public class ReservationService {
 
     private final PharmacyRepository pharmacyRepository;
-    private final MedicineStockRepository stockRepository;
+    private final PharmacyProductRepository productRepository;
     private final StockReservationRepository reservationRepository;
 
 
@@ -124,10 +124,10 @@ public class ReservationService {
          *
          * Example:
          *
-         * PARACETAMOL -> MedicineStock
-         * AMOXICILLIN -> MedicineStock
+         * PARACETAMOL -> PharmacyProduct
+         * AMOXICILLIN -> PharmacyProduct
          */
-        Map<String, MedicineStock> lockedStocks =
+        Map<String, PharmacyProduct> lockedStocks =
                 new LinkedHashMap<>();
 
         String rejectionReason = null;
@@ -139,8 +139,8 @@ public class ReservationService {
 
         for (ReservationItemRequest item : sortedItems) {
 
-            Optional<MedicineStock> stockOptional =
-                    stockRepository.findForUpdate(
+            Optional<PharmacyProduct> stockOptional =
+                    productRepository.findForUpdate(
                             pharmacy.getCode(),
                             item.medicineCode()
                     );
@@ -160,8 +160,24 @@ public class ReservationService {
             }
 
 
-            MedicineStock stock =
+            PharmacyProduct stock =
                     stockOptional.get();
+
+            /*
+             * The pharmacy has the product but patients cannot
+             * reserve it: not listed, no price, or the medicine
+             * was deactivated in the catalogue.
+             */
+            if (!stock.isAvailableToPatients()) {
+
+                rejectionReason =
+                        "Medicine "
+                                + item.medicineCode()
+                                + " is not available at pharmacy "
+                                + pharmacy.getCode();
+
+                break;
+            }
 
             lockedStocks.put(
                     item.medicineCode(),
@@ -248,7 +264,7 @@ public class ReservationService {
 
         for (ReservationItemRequest item : sortedItems) {
 
-            MedicineStock stock =
+            PharmacyProduct stock =
                     lockedStocks.get(item.medicineCode());
 
             stock.reserve(
@@ -375,8 +391,8 @@ public class ReservationService {
 
         for (ReservationItem item : sortedItems) {
 
-            MedicineStock stock =
-                    stockRepository
+            PharmacyProduct stock =
+                    productRepository
                             .findForUpdate(
                                     reservation
                                             .getPharmacy()

@@ -6,9 +6,12 @@ import com.aegismesh.inventory.catalogue.api.dto.UpdateMedicineRequest;
 import com.aegismesh.inventory.catalogue.domain.Category;
 import com.aegismesh.inventory.catalogue.domain.Medicine;
 import com.aegismesh.inventory.catalogue.domain.MedicineForm;
+import com.aegismesh.inventory.catalogue.event.MrpLoweredEvent;
 import com.aegismesh.inventory.catalogue.repository.MedicineRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -24,6 +27,7 @@ class MedicineServiceTest {
 
     private MedicineRepository medicineRepository;
     private CategoryService categoryService;
+    private ApplicationEventPublisher eventPublisher;
     private MedicineService medicineService;
 
     private final Category painRelief =
@@ -36,7 +40,8 @@ class MedicineServiceTest {
     void setUp() {
         medicineRepository = mock(MedicineRepository.class);
         categoryService = mock(CategoryService.class);
-        medicineService = new MedicineService(medicineRepository, categoryService);
+        eventPublisher = mock(ApplicationEventPublisher.class);
+        medicineService = new MedicineService(medicineRepository, categoryService, eventPublisher);
 
         when(medicineRepository.save(any(Medicine.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
@@ -109,6 +114,32 @@ class MedicineServiceTest {
         assertThat(response.maxRetailPrice()).isNull();
         assertThat(response.prescriptionRequired()).isTrue();
         assertThat(response.active()).isFalse();
+        // Removing the MRP is not lowering it.
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void updateMedicine_publishesEventOnlyWhenMrpIsLowered() {
+        when(medicineRepository.findByCode("PCM500")).thenReturn(Optional.of(medicine("PCM500", true)));
+        when(categoryService.getCategoryEntity("pain-relief")).thenReturn(painRelief);
+
+        // 6.00 -> 7.00: raised, no event.
+        medicineService.updateMedicine("PCM500", updateWithMrp("7.00"));
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
+
+        // 7.00 -> 5.00: lowered, event with the new MRP.
+        medicineService.updateMedicine("PCM500", updateWithMrp("5.00"));
+        ArgumentCaptor<MrpLoweredEvent> event = ArgumentCaptor.forClass(MrpLoweredEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertThat(event.getValue().medicineCode()).isEqualTo("PCM500");
+        assertThat(event.getValue().newMaxRetailPrice()).isEqualByComparingTo("5.00");
+    }
+
+    private UpdateMedicineRequest updateWithMrp(String mrp) {
+        return new UpdateMedicineRequest(
+                "Panadol 500mg", "Paracetamol", "500mg", MedicineForm.TABLET,
+                "pain-relief", new BigDecimal(mrp), false, true
+        );
     }
 
     @Test

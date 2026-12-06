@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -179,6 +180,22 @@ public class ReservationService {
                 break;
             }
 
+            /*
+             * The price changed since the patient saw it. Reject so
+             * the storefront can show the new price and ask again;
+             * the patient never pays a price they did not see.
+             */
+            if (item.expectedUnitPrice() != null
+                    && item.expectedUnitPrice().compareTo(stock.getPrice()) != 0) {
+
+                rejectionReason =
+                        "Price of " + item.medicineCode()
+                                + " changed from " + item.expectedUnitPrice()
+                                + " to " + stock.getPrice();
+
+                break;
+            }
+
             lockedStocks.put(
                     item.medicineCode(),
                     stock
@@ -270,6 +287,16 @@ public class ReservationService {
             stock.reserve(
                     item.quantity()
             );
+        }
+
+        /*
+         * Copy today's name and price into the reservation (pricing
+         * rule 4): a later price change does not affect it.
+         */
+        for (ReservationItem item : reservation.getItems()) {
+            PharmacyProduct product = lockedStocks.get(item.getMedicineCode());
+            item.setMedicineName(product.getMedicine().getName());
+            item.setUnitPrice(product.getPrice());
         }
 
 
@@ -502,11 +529,20 @@ public class ReservationService {
                                 new ReservationItemResponse(
                                         item.getId(),
                                         item.getMedicineCode(),
-                                        item.getQuantity()
+                                        item.getMedicineName(),
+                                        item.getQuantity(),
+                                        item.getUnitPrice(),
+                                        item.getLineTotal()
                                 )
                         )
                         .toList();
 
+        // Only reserved items carry a price.
+        BigDecimal totalAmount = reservation.getStatus() == ReservationStatus.RESERVED
+                ? reservation.getItems().stream()
+                        .map(ReservationItem::getLineTotal)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)
+                : null;
 
         return new ReservationResponse(
                 reservation.getId(),
@@ -516,6 +552,7 @@ public class ReservationService {
                 reservation.getStatus(),
                 reservation.getRejectionReason(),
                 items,
+                totalAmount,
                 reservation.getCreatedAt(),
                 reservation.getUpdatedAt()
         );

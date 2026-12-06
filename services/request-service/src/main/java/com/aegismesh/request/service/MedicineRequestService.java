@@ -20,7 +20,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
@@ -37,32 +36,31 @@ public class MedicineRequestService {
     @Transactional
     public MedicineRequestResponse createRequest(CreateMedicineRequestDto dto) {
 
-        BigDecimal totalAmount = calculateTotal(dto.items());
-
+        /*
+         * No name, price or total yet: the Inventory Service sets
+         * them from its own data when it reserves the stock.
+         */
         MedicineRequest request = MedicineRequest.builder()
                 .requestNumber(generateRequestNumber())
                 .patientId(dto.patientId())
                 .pharmacyCode(dto.pharmacyCode())
                 .status(RequestStatus.CREATED)
-                .totalAmount(totalAmount)
                 .build();
 
         for (MedicineRequestItemDto itemDto : dto.items()) {
-
-            MedicineRequestItem requestItem = MedicineRequestItem.builder()
+            request.addItem(MedicineRequestItem.builder()
                     .medicineCode(itemDto.medicineCode())
-                    .medicineName(itemDto.medicineName())
                     .quantity(itemDto.quantity())
-                    .unitPrice(
-                            itemDto.unitPrice()
-                                    .setScale(2, RoundingMode.HALF_UP)
-                    )
-                    .build();
-
-            request.addItem(requestItem);
+                    .build());
         }
 
         MedicineRequest savedRequest = requestRepository.save(request);
+
+        // The price the patient saw travels with the event, only to be checked.
+        List<RequestItemEvent> eventItems = dto.items().stream()
+                .map(item -> new RequestItemEvent(
+                        item.medicineCode(), item.quantity(), item.expectedUnitPrice()))
+                .toList();
 
         MedicineRequestCreatedEvent event =
                 new MedicineRequestCreatedEvent(
@@ -71,15 +69,7 @@ public class MedicineRequestService {
                         savedRequest.getRequestNumber(),
                         savedRequest.getPatientId(),
                         savedRequest.getPharmacyCode(),
-                        savedRequest.getItems()
-                                .stream()
-                                .map(item ->
-                                        new RequestItemEvent(
-                                                item.getMedicineCode(),
-                                                item.getQuantity()
-                                        )
-                                )
-                                .toList(),
+                        eventItems,
                         Instant.now()
                 );
 
@@ -236,19 +226,6 @@ public class MedicineRequestService {
                         Instant.now()
                 )
         );
-    }
-
-    private BigDecimal calculateTotal(List<MedicineRequestItemDto> items) {
-
-        return items.stream()
-                .map(item ->
-                        item.unitPrice()
-                                .multiply(
-                                        BigDecimal.valueOf(item.quantity())
-                                )
-                )
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(2, RoundingMode.HALF_UP);
     }
 
     private String generateRequestNumber() {

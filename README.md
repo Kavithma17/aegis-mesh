@@ -57,6 +57,10 @@ Cancel       cancel ──cancelled──► release reserved stock
 Late result  cancelled request receives RESERVED ──► publish cancelled again ──► release
 ```
 
+### Data model
+
+Each service has its own database. The tables, their keys and the links between services are drawn in [docs/DATA_MODEL.md](docs/DATA_MODEL.md).
+
 ## Engineering Highlights
 
 ### Choreography saga with compensation

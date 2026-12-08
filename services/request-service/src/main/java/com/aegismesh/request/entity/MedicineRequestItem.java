@@ -28,21 +28,25 @@ public class MedicineRequestItem {
     private String medicineCode;
 
     @Column(nullable = false)
-    private String medicineName;
-
-    @Column(nullable = false)
     private Integer quantity;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    /*
+     * Name and price come from the Inventory Service when stock is
+     * reserved; the patient never sends them. Null until then.
+     */
+    private String medicineName;
+
+    @Column(precision = 12, scale = 2)
     private BigDecimal unitPrice;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "request_id", nullable = false)
     private MedicineRequest request;
 
+    // Null until the price is known.
     public BigDecimal getLineTotal() {
-        return unitPrice
-                .multiply(BigDecimal.valueOf(quantity))
-                .setScale(2, RoundingMode.HALF_UP);
+        return unitPrice == null
+                ? null
+                : unitPrice.multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP);
     }
 }

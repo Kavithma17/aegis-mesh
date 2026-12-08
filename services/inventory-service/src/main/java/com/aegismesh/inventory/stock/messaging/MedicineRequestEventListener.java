@@ -103,7 +103,8 @@ public class MedicineRequestEventListener {
                         .map(item ->
                                 new ReservationItemRequest(
                                         item.medicineCode(),
-                                        item.quantity()
+                                        item.quantity(),
+                                        item.expectedUnitPrice()
                                 )
                         )
                         .toList();

@@ -5,6 +5,7 @@ import com.aegismesh.inventory.stock.api.dto.ReservationItemRequest;
 import com.aegismesh.inventory.stock.api.dto.ReservationResponse;
 import com.aegismesh.inventory.stock.domain.ReservationStatus;
 import com.aegismesh.inventory.stock.messaging.event.MedicineRequestCreatedEvent;
+import com.aegismesh.inventory.stock.messaging.event.ReservedItemEvent;
 import com.aegismesh.inventory.stock.messaging.event.StockReservationResultEvent;
 import com.aegismesh.inventory.stock.service.ReservationService;
 import lombok.RequiredArgsConstructor;
@@ -56,6 +57,10 @@ public class MedicineRequestEventListener {
                     reservation.reservationNumber(),
                     reservation.status(),
                     reservation.rejectionReason(),
+                    reservation.status() == ReservationStatus.RESERVED
+                            ? toReservedItems(reservation)
+                            : List.of(),
+                    reservation.totalAmount(),
                     Instant.now()
             );
 
@@ -78,6 +83,8 @@ public class MedicineRequestEventListener {
                     null,
                     ReservationStatus.REJECTED,
                     ex.getReason(),
+                    List.of(),
+                    null,
                     Instant.now()
             );
         }
@@ -103,7 +110,8 @@ public class MedicineRequestEventListener {
                         .map(item ->
                                 new ReservationItemRequest(
                                         item.medicineCode(),
-                                        item.quantity()
+                                        item.quantity(),
+                                        item.expectedUnitPrice()
                                 )
                         )
                         .toList();
@@ -113,5 +121,16 @@ public class MedicineRequestEventListener {
                 event.pharmacyCode(),
                 items
         );
+    }
+
+
+    private List<ReservedItemEvent> toReservedItems(ReservationResponse reservation) {
+        return reservation.items().stream()
+                .map(item -> new ReservedItemEvent(
+                        item.medicineCode(),
+                        item.medicineName(),
+                        item.quantity(),
+                        item.unitPrice()))
+                .toList();
     }
 }

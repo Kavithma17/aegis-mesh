@@ -39,7 +39,8 @@ public class MedicineRequest {
     @Column(nullable = false, length = 50)
     private RequestStatus status;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    // Set by the Inventory Service's reservation result; null until then.
+    @Column(precision = 12, scale = 2)
     private BigDecimal totalAmount;
 
     /*

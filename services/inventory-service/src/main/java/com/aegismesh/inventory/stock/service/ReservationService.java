@@ -4,12 +4,12 @@ import com.aegismesh.inventory.stock.api.dto.CreateReservationRequest;
 import com.aegismesh.inventory.stock.api.dto.ReservationItemRequest;
 import com.aegismesh.inventory.stock.api.dto.ReservationItemResponse;
 import com.aegismesh.inventory.stock.api.dto.ReservationResponse;
-import com.aegismesh.inventory.stock.domain.MedicineStock;
+import com.aegismesh.inventory.stock.domain.PharmacyProduct;
 import com.aegismesh.inventory.stock.domain.Pharmacy;
 import com.aegismesh.inventory.stock.domain.ReservationItem;
 import com.aegismesh.inventory.stock.domain.ReservationStatus;
 import com.aegismesh.inventory.stock.domain.StockReservation;
-import com.aegismesh.inventory.stock.repository.MedicineStockRepository;
+import com.aegismesh.inventory.stock.repository.PharmacyProductRepository;
 import com.aegismesh.inventory.stock.repository.PharmacyRepository;
 import com.aegismesh.inventory.stock.repository.StockReservationRepository;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -39,7 +40,7 @@ import java.util.UUID;
 public class ReservationService {
 
     private final PharmacyRepository pharmacyRepository;
-    private final MedicineStockRepository stockRepository;
+    private final PharmacyProductRepository productRepository;
     private final StockReservationRepository reservationRepository;
 
 
@@ -124,10 +125,10 @@ public class ReservationService {
          *
          * Example:
          *
-         * PARACETAMOL -> MedicineStock
-         * AMOXICILLIN -> MedicineStock
+         * PARACETAMOL -> PharmacyProduct
+         * AMOXICILLIN -> PharmacyProduct
          */
-        Map<String, MedicineStock> lockedStocks =
+        Map<String, PharmacyProduct> lockedStocks =
                 new LinkedHashMap<>();
 
         String rejectionReason = null;
@@ -139,8 +140,8 @@ public class ReservationService {
 
         for (ReservationItemRequest item : sortedItems) {
 
-            Optional<MedicineStock> stockOptional =
-                    stockRepository.findForUpdate(
+            Optional<PharmacyProduct> stockOptional =
+                    productRepository.findForUpdate(
                             pharmacy.getCode(),
                             item.medicineCode()
                     );
@@ -160,8 +161,40 @@ public class ReservationService {
             }
 
 
-            MedicineStock stock =
+            PharmacyProduct stock =
                     stockOptional.get();
+
+            /*
+             * The pharmacy has the product but patients cannot
+             * reserve it: not listed, no price, or the medicine
+             * was deactivated in the catalogue.
+             */
+            if (!stock.isAvailableToPatients()) {
+
+                rejectionReason =
+                        "Medicine "
+                                + item.medicineCode()
+                                + " is not available at pharmacy "
+                                + pharmacy.getCode();
+
+                break;
+            }
+
+            /*
+             * The price changed since the patient saw it. Reject so
+             * the storefront can show the new price and ask again;
+             * the patient never pays a price they did not see.
+             */
+            if (item.expectedUnitPrice() != null
+                    && item.expectedUnitPrice().compareTo(stock.getPrice()) != 0) {
+
+                rejectionReason =
+                        "Price of " + item.medicineCode()
+                                + " changed from " + item.expectedUnitPrice()
+                                + " to " + stock.getPrice();
+
+                break;
+            }
 
             lockedStocks.put(
                     item.medicineCode(),
@@ -248,12 +281,22 @@ public class ReservationService {
 
         for (ReservationItemRequest item : sortedItems) {
 
-            MedicineStock stock =
+            PharmacyProduct stock =
                     lockedStocks.get(item.medicineCode());
 
             stock.reserve(
                     item.quantity()
             );
+        }
+
+        /*
+         * Copy today's name and price into the reservation (pricing
+         * rule 4): a later price change does not affect it.
+         */
+        for (ReservationItem item : reservation.getItems()) {
+            PharmacyProduct product = lockedStocks.get(item.getMedicineCode());
+            item.setMedicineName(product.getMedicine().getName());
+            item.setUnitPrice(product.getPrice());
         }
 
 
@@ -375,8 +418,8 @@ public class ReservationService {
 
         for (ReservationItem item : sortedItems) {
 
-            MedicineStock stock =
-                    stockRepository
+            PharmacyProduct stock =
+                    productRepository
                             .findForUpdate(
                                     reservation
                                             .getPharmacy()
@@ -486,11 +529,20 @@ public class ReservationService {
                                 new ReservationItemResponse(
                                         item.getId(),
                                         item.getMedicineCode(),
-                                        item.getQuantity()
+                                        item.getMedicineName(),
+                                        item.getQuantity(),
+                                        item.getUnitPrice(),
+                                        item.getLineTotal()
                                 )
                         )
                         .toList();
 
+        // Only reserved items carry a price.
+        BigDecimal totalAmount = reservation.getStatus() == ReservationStatus.RESERVED
+                ? reservation.getItems().stream()
+                        .map(ReservationItem::getLineTotal)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add)
+                : null;
 
         return new ReservationResponse(
                 reservation.getId(),
@@ -500,6 +552,7 @@ public class ReservationService {
                 reservation.getStatus(),
                 reservation.getRejectionReason(),
                 items,
+                totalAmount,
                 reservation.getCreatedAt(),
                 reservation.getUpdatedAt()
         );

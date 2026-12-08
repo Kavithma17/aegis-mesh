@@ -10,6 +10,7 @@ import com.aegismesh.request.entity.RequestStatus;
 import com.aegismesh.request.event.MedicineRequestCancelledEvent;
 import com.aegismesh.request.event.MedicineRequestCreatedEvent;
 import com.aegismesh.request.event.RequestItemEvent;
+import com.aegismesh.request.event.ReservedItemEvent;
 import com.aegismesh.request.event.StockReservationResultEvent;
 import com.aegismesh.request.messaging.RequestEventPublisher;
 import com.aegismesh.request.repository.MedicineRequestRepository;
@@ -23,7 +24,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -202,6 +206,7 @@ public class MedicineRequestService {
         if (reserved) {
             request.setStatus(RequestStatus.STOCK_RESERVED);
             request.setStatusReason(null);
+            applyReservedPrices(request, event);
         } else {
             request.setStatus(RequestStatus.STOCK_REJECTED);
             request.setStatusReason(event.reason());
@@ -226,6 +231,32 @@ public class MedicineRequestService {
                         Instant.now()
                 )
         );
+    }
+
+    /*
+     * Copy the names and prices the Inventory Service reserved at,
+     * and its total. The patient never sent a price.
+     */
+    private void applyReservedPrices(MedicineRequest request, StockReservationResultEvent event) {
+
+        if (event.items() == null) {
+            return;
+        }
+
+        Map<String, ReservedItemEvent> reserved = event.items().stream()
+                .collect(Collectors.toMap(ReservedItemEvent::medicineCode, Function.identity()));
+
+        for (MedicineRequestItem item : request.getItems()) {
+            ReservedItemEvent match = reserved.get(item.getMedicineCode());
+            if (match != null) {
+                item.setMedicineName(match.medicineName());
+                item.setUnitPrice(match.unitPrice().setScale(2, RoundingMode.HALF_UP));
+            }
+        }
+
+        if (event.totalAmount() != null) {
+            request.setTotalAmount(event.totalAmount().setScale(2, RoundingMode.HALF_UP));
+        }
     }
 
     private String generateRequestNumber() {

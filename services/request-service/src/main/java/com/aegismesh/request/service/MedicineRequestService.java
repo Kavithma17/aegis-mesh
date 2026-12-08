@@ -10,6 +10,7 @@ import com.aegismesh.request.entity.RequestStatus;
 import com.aegismesh.request.event.MedicineRequestCancelledEvent;
 import com.aegismesh.request.event.MedicineRequestCreatedEvent;
 import com.aegismesh.request.event.RequestItemEvent;
+import com.aegismesh.request.event.ReservedItemEvent;
 import com.aegismesh.request.event.StockReservationResultEvent;
 import com.aegismesh.request.messaging.RequestEventPublisher;
 import com.aegismesh.request.repository.MedicineRequestRepository;
@@ -20,11 +21,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -37,32 +40,31 @@ public class MedicineRequestService {
     @Transactional
     public MedicineRequestResponse createRequest(CreateMedicineRequestDto dto) {
 
-        BigDecimal totalAmount = calculateTotal(dto.items());
-
+        /*
+         * No name, price or total yet: the Inventory Service sets
+         * them from its own data when it reserves the stock.
+         */
         MedicineRequest request = MedicineRequest.builder()
                 .requestNumber(generateRequestNumber())
                 .patientId(dto.patientId())
                 .pharmacyCode(dto.pharmacyCode())
                 .status(RequestStatus.CREATED)
-                .totalAmount(totalAmount)
                 .build();
 
         for (MedicineRequestItemDto itemDto : dto.items()) {
-
-            MedicineRequestItem requestItem = MedicineRequestItem.builder()
+            request.addItem(MedicineRequestItem.builder()
                     .medicineCode(itemDto.medicineCode())
-                    .medicineName(itemDto.medicineName())
                     .quantity(itemDto.quantity())
-                    .unitPrice(
-                            itemDto.unitPrice()
-                                    .setScale(2, RoundingMode.HALF_UP)
-                    )
-                    .build();
-
-            request.addItem(requestItem);
+                    .build());
         }
 
         MedicineRequest savedRequest = requestRepository.save(request);
+
+        // The price the patient saw travels with the event, only to be checked.
+        List<RequestItemEvent> eventItems = dto.items().stream()
+                .map(item -> new RequestItemEvent(
+                        item.medicineCode(), item.quantity(), item.expectedUnitPrice()))
+                .toList();
 
         MedicineRequestCreatedEvent event =
                 new MedicineRequestCreatedEvent(
@@ -71,15 +73,7 @@ public class MedicineRequestService {
                         savedRequest.getRequestNumber(),
                         savedRequest.getPatientId(),
                         savedRequest.getPharmacyCode(),
-                        savedRequest.getItems()
-                                .stream()
-                                .map(item ->
-                                        new RequestItemEvent(
-                                                item.getMedicineCode(),
-                                                item.getQuantity()
-                                        )
-                                )
-                                .toList(),
+                        eventItems,
                         Instant.now()
                 );
 
@@ -212,6 +206,7 @@ public class MedicineRequestService {
         if (reserved) {
             request.setStatus(RequestStatus.STOCK_RESERVED);
             request.setStatusReason(null);
+            applyReservedPrices(request, event);
         } else {
             request.setStatus(RequestStatus.STOCK_REJECTED);
             request.setStatusReason(event.reason());
@@ -238,17 +233,30 @@ public class MedicineRequestService {
         );
     }
 
-    private BigDecimal calculateTotal(List<MedicineRequestItemDto> items) {
+    /*
+     * Copy the names and prices the Inventory Service reserved at,
+     * and its total. The patient never sent a price.
+     */
+    private void applyReservedPrices(MedicineRequest request, StockReservationResultEvent event) {
 
-        return items.stream()
-                .map(item ->
-                        item.unitPrice()
-                                .multiply(
-                                        BigDecimal.valueOf(item.quantity())
-                                )
-                )
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(2, RoundingMode.HALF_UP);
+        if (event.items() == null) {
+            return;
+        }
+
+        Map<String, ReservedItemEvent> reserved = event.items().stream()
+                .collect(Collectors.toMap(ReservedItemEvent::medicineCode, Function.identity()));
+
+        for (MedicineRequestItem item : request.getItems()) {
+            ReservedItemEvent match = reserved.get(item.getMedicineCode());
+            if (match != null) {
+                item.setMedicineName(match.medicineName());
+                item.setUnitPrice(match.unitPrice().setScale(2, RoundingMode.HALF_UP));
+            }
+        }
+
+        if (event.totalAmount() != null) {
+            request.setTotalAmount(event.totalAmount().setScale(2, RoundingMode.HALF_UP));
+        }
     }
 
     private String generateRequestNumber() {

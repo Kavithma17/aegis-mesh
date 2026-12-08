@@ -156,7 +156,7 @@ public class MedicineRequestService {
     }
 
     /*
-     * Saga step 4: apply the Stock Service's answer.
+     * Saga step 4: apply the Inventory Service's answer.
      *
      * Kafka delivers at least once, so this must be safe to
      * run more than once for the same request.
@@ -179,7 +179,7 @@ public class MedicineRequestService {
         boolean reserved = "RESERVED".equals(event.status());
 
         /*
-         * Race: the patient cancelled while the Stock Service
+         * Race: the patient cancelled while the Inventory Service
          * was still reserving. The cancelled event may have
          * been handled before the reservation existed, so the
          * stock is now held for a cancelled request.

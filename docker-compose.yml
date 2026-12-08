@@ -21,7 +21,7 @@ services:
     container_name: aegismesh-inventory-postgres
 
     environment:
-      POSTGRES_DB: stock_db
+      POSTGRES_DB: inventory_db
       POSTGRES_USER: aegismesh
       POSTGRES_PASSWORD: aegismesh
 

@@ -45,7 +45,7 @@ public class MedicineRequest {
     /*
      * Filled in by the reservation saga.
      *
-     * reservationNumber: the Stock Service reservation that
+     * reservationNumber: the Inventory Service reservation that
      * holds stock for this request.
      * statusReason: why stock was rejected, if it was.
      */

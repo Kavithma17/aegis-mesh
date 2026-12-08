@@ -116,7 +116,9 @@ These are deliberate next steps rather than oversights:
 - [ ] Transactional outbox
 - [ ] Testcontainers tests, including a concurrent-reservation test
 - [ ] Keycloak login with patient, pharmacist and admin roles
-- [ ] Central medicine catalogue (active ingredient, strength, form)
+- [x] Central medicine catalogue (active ingredient, strength, form, MRP)
+- [x] Per-pharmacy prices and stock, capped by MRP
+- [x] Prices set by the server and copied into the reservation; a changed price is rejected
 - [ ] Search and reservation pages in the storefront; pharmacist and admin dashboards
 - [ ] Pickup holds that expire and release stock
 - [ ] AI Advisor that suggests nearby pharmacies or same-ingredient medicines (read only, pharmacist confirms)

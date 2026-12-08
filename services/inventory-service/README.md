@@ -1,6 +1,6 @@
 # Aegis-Mesh Inventory Service
 
-The **Inventory Service** manages pharmacies, medicine stock, and stock reservations inside the Aegis-Mesh platform.
+The **Inventory Service** manages the medicine catalogue, pharmacies, their products (price and stock), and stock reservations inside the Aegis-Mesh platform.
 
 Its main responsibility is to answer:
 
@@ -14,14 +14,16 @@ The service owns its own PostgreSQL database and does not directly access data o
 
 The Inventory Service currently handles:
 
+- The master medicine catalogue: categories, medicines and their MRP
 - Pharmacy management
-- Medicine stock management per pharmacy
-- Medicine availability calculation
-- Stock reservations
-- Reservation rejection when stock is unavailable
+- Pharmacy products: which catalogue medicines a pharmacy sells, at what price, and how many it has
+- Pricing rules (price never above MRP, no listing without a price)
+- Browsing a pharmacy by category, and searching across pharmacies
+- Stock reservations, with the price copied into the reservation
+- Reservation rejection when stock is unavailable or the price changed
 - Reservation release
 - Concurrency-safe stock reservation
-- Tracking reservation failure reasons
+- Reacting to Kafka request events and publishing the reservation result
 
 The service does **not** handle creating medicine requests, notifications, or AI suggestions.
 
@@ -41,16 +43,17 @@ Those responsibilities belong to other Aegis-Mesh services.
                      :5434
 ```
 
-The Inventory Service owns all stock-related information.
+The service has two modules. `stock` may read `catalogue`; `catalogue` never depends on `stock`.
 
 ```text
-Inventory Service
+com.aegismesh.inventory
 │
-├── Pharmacy
-├── MedicineStock
-├── StockReservation
-└── ReservationItem
+├── catalogue/     Category, Medicine (+ MRP)          written by the super admin
+└── stock/         Pharmacy, PharmacyProduct,          written per pharmacy
+                   StockReservation, ReservationItem
 ```
+
+The tables and their relationships are drawn in [docs/DATA_MODEL.md](../../docs/DATA_MODEL.md).
 
 ---
 
@@ -61,8 +64,8 @@ A pharmacy represents a physical location where medicines are stocked.
 Example:
 
 ```text
-Code:     CMB-01
-Name:     Colombo City Pharmacy
+Code:     PH001
+Name:     City Pharmacy
 Location: Colombo
 Active:   true
 ```
@@ -70,31 +73,57 @@ Active:   true
 The same medicine can exist in multiple pharmacies.
 
 ```text
-Medicine code: PARA-500
+Medicine code: PCM500
 
-CMB-01 → 10 units
-KDY-01 → 4 units
-GAL-01 → 7 units
+PH001 → 10 units
+PH002 → 4 units
+PH003 → 7 units
 ```
 
 This lets Aegis-Mesh show a patient other pharmacies when one pharmacy cannot satisfy a request.
 
 ---
 
-## Medicine Stock
+## Catalogue
 
-`MedicineStock` represents the quantity of a particular medicine stocked at a particular pharmacy.
-
-Example:
+The catalogue says **what** a medicine is. There is one row per medicine for the whole system, owned by the super admin, so every pharmacy sells the same `PCM500` and pharmacies can be compared.
 
 ```text
-Pharmacy:      CMB-01
-Medicine code: PARA-500
+Category:  pain-relief  (Pain relief)
+Medicine:  PCM500 · Panadol 500mg · Paracetamol · 500mg · TABLET · MRP 6.00
+```
 
+- `maxRetailPrice` (MRP) is optional. When set, no pharmacy may charge more.
+- Inactive medicines stay in the catalogue but are hidden from patients.
+
+---
+
+## Pharmacy Products
+
+`PharmacyProduct` is **one pharmacy's shelf entry for one catalogue medicine**: its price and stock.
+
+```text
+Pharmacy:  PH001
+Medicine:  PCM500
+
+price             = 5.80
 onHandQuantity    = 10
 reservedQuantity  = 3
 availableQuantity = 7
+listed            = true
 ```
+
+Pricing rules:
+
+| Rule | Result if broken |
+|---|---|
+| Price must not exceed the medicine's MRP | `400` |
+| A product needs a price to be listed | `400` |
+| An inactive catalogue medicine cannot be listed | `409` |
+| On-hand cannot drop below reserved | `409` |
+| Lowering an MRP lowers any pharmacy price above it, in the same transaction | automatic |
+
+Patients only see (and can reserve) products that are **listed, priced, and whose medicine is active**.
 
 Available stock is calculated as:
 
@@ -160,8 +189,22 @@ StockReservation
 │
 └── items
     ├── medicineCode
-    └── quantity
+    ├── quantity
+    ├── medicineName   ┐ copied from the pharmacy product
+    └── unitPrice      ┘ when stock is reserved
 ```
+
+The price is **copied** at the moment of reserving. If the pharmacy changes its price later, the reservation keeps the old one, so the patient pays the price they saw.
+
+### Price check
+
+The request may carry `expectedUnitPrice`: the price the storefront showed the patient. It is **only checked, never used as the price**. If it differs from the current price, the reservation is rejected:
+
+```text
+Price of PCM500 changed from 5.00 to 5.70
+```
+
+The storefront can then show the new price and ask the patient to confirm again.
 
 ---
 
@@ -190,11 +233,12 @@ Requested = 20
 Available = 4
 ```
 
-The reservation can store a failure reason such as:
+The reservation stores a failure reason, for example:
 
 ```text
-Insufficient stock for medicine PARA-500 at pharmacy CMB-01.
-Requested=20, Available=4
+Insufficient stock for medicine PCM500 at pharmacy PH001. Requested=20, Available=4
+Medicine GLC80 is not available at pharmacy PH001
+Price of PCM500 changed from 5.00 to 5.70
 ```
 
 ### `RELEASED`
@@ -350,7 +394,7 @@ Example:
 
 ```text
 AMOX-250
-PARA-500
+PCM500
 ```
 
 This helps transactions acquire locks in a consistent order and reduces the risk of database deadlocks.
@@ -423,9 +467,9 @@ Example request:
 
 ```json
 {
-  "code": "CMB-01",
-  "name": "Colombo City Pharmacy",
-  "location": "Colombo"
+  "code": "PH001",
+  "name": "City Pharmacy",
+  "location": "Colombo 07"
 }
 ```
 
@@ -439,131 +483,84 @@ GET /api/inventory/pharmacies
 
 ---
 
-## Add or Update Stock
+## Catalogue (public)
 
 ```http
-PUT /api/inventory/medicines
+GET /api/inventory/categories
+GET /api/inventory/catalogue/medicines?category=pain-relief
+GET /api/inventory/catalogue/medicines/{code}
 ```
 
-Example request:
+Only active medicines are returned.
+
+---
+
+## Catalogue (super admin)
+
+```http
+POST /api/inventory/admin/categories            {"slug": "pain-relief", "name": "Pain relief"}
+PUT  /api/inventory/admin/categories/{slug}     {"name": "Pain relief"}
+GET  /api/inventory/admin/medicines             (includes inactive)
+POST /api/inventory/admin/medicines
+PUT  /api/inventory/admin/medicines/{code}
+```
+
+Create a medicine:
 
 ```json
 {
-  "pharmacyCode": "CMB-01",
-  "medicineCode": "PARA-500",
-  "medicineName": "Paracetamol 500mg",
-  "onHandQuantity": 10
+  "code": "PCM500",
+  "name": "Panadol 500mg",
+  "genericName": "Paracetamol",
+  "strength": "500mg",
+  "form": "TABLET",
+  "categorySlug": "pain-relief",
+  "maxRetailPrice": 6.00,
+  "prescriptionRequired": false
 }
 ```
 
----
-
-## Find Stock by Medicine
-
-```http
-GET /api/inventory/medicines/{medicineCode}
-```
-
-Example:
-
-```http
-GET /api/inventory/medicines/PARA-500
-```
-
-This endpoint can return availability across multiple pharmacies.
-
-Example:
-
-```text
-CMB-01 → 10 available
-KDY-01 → 4 available
-GAL-01 → 7 available
-```
+`PUT` replaces every field and also takes `active`. Sending `maxRetailPrice: null` removes the MRP.
 
 ---
 
-## Get Pharmacy Stock
+## Pharmacy Products (public)
 
 ```http
-GET /api/inventory/pharmacies/{pharmacyCode}/medicines
+GET /api/inventory/pharmacies/{pharmacyCode}/products?category=pain-relief
+GET /api/inventory/search?q=paracetamol
 ```
 
-Example:
-
-```http
-GET /api/inventory/pharmacies/CMB-01/medicines
-```
+Search matches the brand name, generic name or code (at least 2 characters) across all active pharmacies, most available first.
 
 ---
 
-## Reservation Endpoints (not exposed yet)
-
-> **Note:** The reservation logic exists in `StockService` (`createReservation`, `getReservation`, `releaseReservation`), but `StockController` does not expose these endpoints yet. They are planned as follows.
-
-### Create Reservation
+## Pharmacy Products (pharmacy admin)
 
 ```http
-POST /api/inventory/reservations
+GET /api/inventory/admin/pharmacies/{pharmacyCode}/products    (includes unlisted)
+PUT /api/inventory/admin/pharmacies/{pharmacyCode}/products/{medicineCode}
 ```
 
-Example request:
+List a catalogue medicine, or update its price and stock:
 
 ```json
 {
-  "requestId": "PUT-REQUEST-UUID-HERE",
-  "pharmacyCode": "CMB-01",
-  "items": [
-    {
-      "medicineCode": "PARA-500",
-      "quantity": 1
-    },
-    {
-      "medicineCode": "AMOX-250",
-      "quantity": 2
-    }
-  ]
+  "price": 5.80,
+  "onHandQuantity": 100,
+  "listed": true
 }
 ```
 
-Successful reservation:
+`price` is optional; when omitted the current price is kept.
 
-```text
-status = RESERVED
-```
+> The admin endpoints are not secured yet. Keycloak (build step 6) will restrict them by role and pharmacy.
 
-Failed reservation:
+---
 
-```text
-status = REJECTED
-```
+## Reservations
 
-### Get Reservation
-
-```http
-GET /api/inventory/reservations/{reservationNumber}
-```
-
-Example:
-
-```http
-GET /api/inventory/reservations/RES-A82D19FA
-```
-
-### Release Reservation
-
-```http
-PATCH /api/inventory/reservations/{reservationId}/release
-```
-
-This returns previously reserved stock to the available stock pool.
-
-Example state transition:
-
-```text
-RESERVED
-    ↓
-RELEASED
-```
+Reservations are not exposed over REST. They are created and released through Kafka events from the Request Service (see [Workflow](#workflow)).
 
 ---
 
@@ -603,7 +600,13 @@ spring.jpa.open-in-view=false
 
 management.endpoints.web.exposure.include=health,info
 management.endpoint.health.show-details=always
+
+# Sample data for development (off in production)
+aegis.catalogue.seed=true
+aegis.stock.seed=true
 ```
+
+With seeding on, an empty database gets 8 categories and 18 medicines, then every active pharmacy gets all of them as products. Seeding never touches a database that already has data. MRP values in the seed are samples, not official NMRA prices.
 
 ---
 
@@ -679,51 +682,25 @@ Expected response:
 
 ---
 
-# Current Workflow
+# Workflow
 
-At the moment, the Request Service and Inventory Service operate independently.
-
-The Request Service already publishes `aegis.medicine-request.created` events to Kafka, but the Inventory Service does not consume them yet.
-
-The flow is therefore manual:
+Reservations are driven by Kafka events from the Request Service:
 
 ```text
-Create medicine request
-     ↓
-Copy request ID
-     ↓
-Reserve stock in the Inventory Service
-     ↓
-Reserve or reject
-```
-
----
-
-# Next Milestone: Kafka Consumer
-
-The next milestone makes the Inventory Service react to medicine request events automatically.
-
-```text
-Patient creates request
+Patient sees Panadol at Rs. 5.70 (GET /pharmacies/{code}/products or /search)
         ↓
-Request Service
-        ↓
-aegis.medicine-request.created
-        ↓
-Apache Kafka
-        ↓
-Inventory Service
-        ↓
-Reserve stock automatically
-        ↓
+Request Service           POST /api/requests {medicineCode, quantity, expectedUnitPrice}
+        ↓  aegis.medicine-request.created
+Inventory Service         lock products → check available, listed, price unchanged
+        ↓                 copy name + price into the reservation
    ┌────┴────┐
-   │         │
    ▼         ▼
- Stock      Stock
-Reserved   Rejected
+RESERVED   REJECTED (+ reason)
+        ↓  aegis.stock.reservation-result  {items with unitPrice, totalAmount}
+Request Service           saves the prices and total → STOCK_RESERVED / STOCK_REJECTED
 ```
 
-This removes the need to copy a request ID manually.
+Cancelling a request publishes `aegis.medicine-request.cancelled`, and the Inventory Service releases the reserved stock.
 
 ---
 
